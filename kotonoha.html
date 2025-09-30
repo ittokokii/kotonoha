@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>KotonohaTango — 5文字当てゲーム</title>
+  <style>
+    :root {
+      --bg: #111315;
+      --panel: #1a1d20;
+      --tile: #2a2f35;
+      --text: #e9eef2;
+      --muted: #9aa3aa;
+      --green: #6aaa64;
+      --yellow: #c9b458;
+      --gray: #555b61;
+      --accent: #4da3ff;
+      --shadow: 0 8px 24px rgba(0,0,0,.25);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif;
+      display: grid; place-items: center; padding: 16px;
+    }
+    .app { width: min(560px, 100%); }
+    header { text-align: center; margin-bottom: 16px; }
+    h1 { font-size: clamp(20px, 3.6vw, 28px); letter-spacing: .08em; margin: 0; }
+    .card { background: var(--panel); border-radius: 16px; padding: 16px; box-shadow: var(--shadow); }
+    .board { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; max-height: 60vh; overflow: auto; }
+    .row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+    .tile {
+      aspect-ratio: 1 / 1; background: var(--tile); border-radius: 10px;
+      display: grid; place-items: center; font-weight: 700; font-size: clamp(18px, 4.6vw, 28px);
+      text-transform: none; letter-spacing: .02em; position: relative; overflow: hidden;
+      transition: transform .15s ease, background .2s ease;
+      border: 1px solid #0006;
+    }
+    .tile.filled { border-color: #0008; }
+    .tile.pop { transform: scale(1.06); }
+    .tile.correct { background: var(--green); color: #fff; }
+    .tile.present { background: var(--yellow); color: #fff; }
+    .tile.absent  { background: var(--gray); color: #fff; }
+
+    .controls { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 8px; }
+    .controls input[type="text"] {
+      width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #0008;
+      background: #0f1114; color: var(--text); font-size: 18px;
+    }
+    .btn { appearance: none; border: none; border-radius: 10px; padding: 12px 14px; font-weight: 700;
+      background: var(--accent); color: #041422; cursor: pointer; transition: transform .08s ease, filter .2s; }
+    .btn.secondary { background: #2f3740; color: var(--text); }
+    .btn.ghost { background: transparent; border: 1px solid #2f3740; color: var(--text); }
+    .btn:active { transform: translateY(1px); filter: brightness(.95); }
+    .muted { color: var(--muted); font-size: 14px; margin-top: 8px; }
+    .message { min-height: 24px; margin: 8px 0 4px; font-weight: 600; }
+    .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #0009; padding: 2px 6px; border-radius: 6px; }
+
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>ことのはタンゴ — 5文字当て</h1>
+      <div class="muted">出題者が <b>ひらがな5文字</b> の正解語を設定します。決定後に回答画面へ移動します。</div>
+    </header>
+
+    <!-- ===== セットアップ画面 ===== -->
+    <section id="setup" class="card">
+      <div class="inline" style="margin-bottom:8px;">
+        <input id="answerInput" type="text" inputmode="kana" autocomplete="off" placeholder="正解（ひらがな5文字）" aria-label="正解語を入力" style="flex:1;" />
+        <button id="decideBtn" class="btn" aria-label="決定">決定</button>
+      </div>
+      <div id="setupMsg" class="message"></div>
+      <div class="muted">※ カタカナは自動でひらがなに変換、5文字に切り詰めます。</div>
+    </section>
+
+    <!-- ===== ゲーム画面 ===== -->
+    <section id="game" class="card hidden" aria-hidden="true">
+      <div id="board" class="board" aria-label="結果ボード" role="grid"></div>
+      <div id="message" class="message" role="status" aria-live="polite"></div>
+      <div class="controls">
+        <input id="guessInput" type="text" inputmode="kana" autocomplete="off" placeholder="ひらがな5文字" aria-label="推測を入力" />
+        <button id="enterBtn" class="btn" aria-label="判定 (Enter)">判定</button>
+        <button id="delBtn" class="btn secondary" aria-label="消す (Backspace)">消す</button>
+        <button id="giveUpBtn" class="btn ghost" aria-label="ギブアップ">ギブアップ</button>
+      </div>
+      <div style="margin-top:8px; display:flex; gap:8px; justify-content: space-between; align-items:center;">
+        <div class="inline">
+          <button id="restartBtn" class="btn secondary" style="width: fit-content;">やり直す</button>
+          <button id="backToSetupBtn" class="btn ghost" style="width: fit-content;">正解を変更</button>
+        </div>
+        <div class="muted">Tips: Enterで判定 / Backspaceで1文字消す</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const toHiragana = (str) => str.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+    const clip5 = (str) => Array.from(str).slice(0,5).join("");
+    const len = (str) => Array.from(str).length;
+    const qs = sel => document.querySelector(sel);
+
+    const setupEl = qs('#setup');
+    const setupMsg = qs('#setupMsg');
+    const answerInput = qs('#answerInput');
+    const decideBtn = qs('#decideBtn');
+
+    const gameEl = qs('#game');
+    const boardEl = qs('#board');
+    const messageEl = qs('#message');
+    const inputEl = qs('#guessInput');
+    const enterBtn = qs('#enterBtn');
+    const delBtn = qs('#delBtn');
+    const restartBtn = qs('#restartBtn');
+    const backToSetupBtn = qs('#backToSetupBtn');
+    const giveUpBtn = qs('#giveUpBtn');
+
+    let ANSWER = null;
+    let currentRow = 0;
+    let isOver = false;
+
+    function buildBoard() { boardEl.innerHTML = ''; }
+    function ensureRow(rowIndex){
+      while (boardEl.children.length <= rowIndex) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.setAttribute('role','row');
+        for (let c = 0; c < 5; c++) {
+          const tile = document.createElement('div');
+          tile.className = 'tile';
+          tile.setAttribute('role','gridcell');
+          tile.setAttribute('aria-label', `row ${boardEl.children.length+1} col ${c+1}`);
+          tile.dataset.row = boardEl.children.length;
+          tile.dataset.col = c;
+          row.appendChild(tile);
+        }
+        boardEl.appendChild(row);
+      }
+    }
+
+    function judge(guess, answer) {
+      const g = Array.from(guess);
+      const a = Array.from(answer);
+      const result = Array(5).fill('absent');
+      const freq = new Map();
+      a.forEach(ch => freq.set(ch, (freq.get(ch)||0) + 1));
+      for (let i = 0; i < 5; i++) {
+        if (g[i] === a[i]) { result[i] = 'correct'; freq.set(g[i], freq.get(g[i]) - 1); }
+      }
+      for (let i = 0; i < 5; i++) {
+        if (result[i] === 'correct') continue;
+        const cnt = freq.get(g[i]) || 0;
+        if (cnt > 0) { result[i] = 'present'; freq.set(g[i], cnt - 1); }
+      }
+      return result;
+    }
+
+    function renderRow(rowIndex, guess, result) {
+      ensureRow(rowIndex);
+      const row = boardEl.children[rowIndex];
+      const letters = Array.from(guess || '');
+      for (let i = 0; i < 5; i++) {
+        const tile = row.children[i];
+        tile.textContent = letters[i] || '';
+        tile.classList.toggle('filled', !!letters[i]);
+        if (result) {
+          requestAnimationFrame(() => {
+            setTimeout(() => tile.classList.add(result[i]), i * 90);
+          });
+        } else if (letters[i]) {
+          tile.classList.add('pop');
+          setTimeout(() => tile.classList.remove('pop'), 140);
+        }
+      }
+    }
+
+    function setMessage(text, tone = 'info') {
+      messageEl.textContent = text || '';
+      messageEl.style.color = tone === 'error' ? '#ffb4b4' : (tone === 'success' ? '#9dffb0' : '');
+    }
+
+    function submitGuess() {
+      if (isOver) return;
+      let guess = toHiragana(inputEl.value.trim());
+      guess = clip5(guess);
+      if (len(guess) !== 5) { setMessage('ひらがな5文字で入力してください。', 'error'); return; }
+      const result = judge(guess, ANSWER);
+      renderRow(currentRow, guess, result);
+      if (result.every(v => v === 'correct')) { setMessage(`正解！答えは「${ANSWER}」でした！`, 'success'); isOver = true; }
+      else { currentRow++; setMessage(''); renderRow(currentRow, ''); }
+      inputEl.value = ''; inputEl.focus();
+    }
+
+    function bindGameInputs() {
+      inputEl.addEventListener('input', onGuessInput);
+      enterBtn.addEventListener('click', submitGuess);
+      delBtn.addEventListener('click', onDel);
+      restartBtn.addEventListener('click', onRestart);
+      backToSetupBtn.addEventListener('click', backToSetup);
+      giveUpBtn.addEventListener('click', onGiveUp);
+      window.addEventListener('keydown', onKey);
+    }
+    function unbindGameInputs() {
+      inputEl.removeEventListener('input', onGuessInput);
+      enterBtn.removeEventListener('click', submitGuess);
+      delBtn.removeEventListener('click', onDel);
+      restartBtn.removeEventListener('click', onRestart);
+      backToSetupBtn.removeEventListener('click', backToSetup);
+      giveUpBtn.removeEventListener('click', onGiveUp);
+      window.removeEventListener('keydown', onKey);
+    }
+
+    function onGuessInput(e){
+      const before = e.target.value;
+      const hira = toHiragana(before);
+      const clipped = clip5(hira);
+      if (before !== clipped) e.target.value = clipped;
+      renderRow(currentRow, clipped);
+      setMessage('');
+    }
+    function onDel(){
+      if (isOver) return;
+      const chars = Array.from(inputEl.value); chars.pop();
+      inputEl.value = chars.join('');
+      renderRow(currentRow, inputEl.value);
+      setMessage(''); inputEl.focus();
+    }
+    function onKey(e){
+      if (isOver) return;
+      if (e.key === 'Enter') { e.preventDefault(); submitGuess(); }
+      if (e.key === 'Backspace') { setMessage(''); }
+      if (len(inputEl.value) <= 5) renderRow(currentRow, toHiragana(clip5(inputEl.value)));
+    }
+
+    function setSetupMessage(text, tone='info'){
+      setupMsg.textContent = text || '';
+      setupMsg.style.color = tone === 'error' ? '#ffb4b4' : (tone === 'success' ? '#9dffb0' : '');
+    }
+    function validateAnswer(raw){
+      const hira = clip5(toHiragana(raw.trim()));
+      if (len(hira) !== 5) return { ok:false, msg:'ひらがな5文字で入力してください。'};
+      return { ok:true, word:hira };
+    }
+    function decide(answer){
+      ANSWER = answer;
+      setupEl.classList.add('hidden');
+      gameEl.classList.remove('hidden');
+      gameEl.setAttribute('aria-hidden','false');
+      currentRow = 0; isOver = false; setMessage('');
+      buildBoard(); inputEl.value = ''; inputEl.focus(); bindGameInputs();
+    }
+
+    decideBtn.addEventListener('click', () => {
+      const v = validateAnswer(answerInput.value);
+      if (!v.ok) { setSetupMessage(v.msg,'error'); return; }
+      setSetupMessage('正解を設定しました。');
+      decide(v.word);
+    });
+    answerInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') decideBtn.click(); });
+
+    function backToSetup(){
+      unbindGameInputs();
+      gameEl.classList.add('hidden');
+      gameEl.setAttribute('aria-hidden','true');
+      setupEl.classList.remove('hidden');
+      setSetupMessage('正解を再設定してください。');
+      answerInput.focus();
+    }
+    function onRestart(){ currentRow = 0; isOver = false; setMessage(''); buildBoard(); inputEl.value = ''; inputEl.focus(); }
+    function onGiveUp(){ if (isOver) return; isOver = true; setMessage(`ギブアップ！正解は「${ANSWER}」でした。`, 'error'); }
+
+    let lastTouchEnd = 0;
+    document.addEventListener('touchend', function (event) {
+      const now = Date.now();
+      if (now - lastTouchEnd <= 300) { event.preventDefault(); }
+      lastTouchEnd = now;
+    }, { passive: false });
+
+    answerInput.focus();
+  </script>
+</body>
+</html>
